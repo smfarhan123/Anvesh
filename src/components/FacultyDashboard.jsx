@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from "react";
+import React, { useState, useMemo, useCallback, useRef } from "react";
 import {
   Users,
   ShieldAlert,
@@ -28,6 +28,7 @@ import {
 
 import students from "../data/students.json";
 import { calculateTheoryInternal, getAttendanceCategory } from "../utils/scheme2023";
+import { generateStudentRecoveryPlan } from "../utils/geminiAdvisor";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -161,32 +162,8 @@ function StudentTable({ list, onSelectStudent }) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  AI Advisor inline fallback generator                               */
-/* ------------------------------------------------------------------ */
-function generateInlinePlan(s) {
-  const weakest = [...s.subjects].sort(
-    (a, b) => a.internal1 + a.internal2 - (b.internal1 + b.internal2)
-  )[0];
-  const attSentence =
-    s.attendance < 65
-      ? `${s.name}'s attendance of ${s.attendance}% is below the 65% statutory minimum — non-condonable detention/debarment under JNTUH norms.`
-      : s.attendance < 75
-      ? `${s.name}'s attendance of ${s.attendance}% requires CAC condonation. Further absence risks crossing the 65% threshold.`
-      : `${s.name}'s attendance of ${s.attendance}% meets regular eligibility. Focus should be on internal marks improvement.`;
-  return {
-    vulnerability: `${attSentence} Performance in ${weakest.name} (${weakest.code}) is concerning — sessional scores ${weakest.internal1}/40 and ${weakest.internal2}/40.`,
-    roadmap: {
-      week1: `Priority attendance recovery. Begin daily revision of ${weakest.name} fundamentals. Meet mentor ${s.mentor || "faculty advisor"} for initial counseling.`,
-      week2: `Practice problem sets for ${weakest.name} and subjects with CIA below 15/30. Attend peer-tutoring sessions. Aim for 100% attendance.`,
-      week3: `Self-assessment mock tests for each subject. Review with mentor. Prepare end-semester exam study schedule.`,
-    },
-    counseling: `"${s.name}, I've been reviewing your progress and want us to work together to get you back on track. Your earlier work shows real potential, and with focused effort over the next three weeks we can improve your position significantly. Let's identify where you need support — I'm here to help, not to pressure you."`,
-  };
-}
-
-/* ================================================================== */
 /*  FACULTY DASHBOARD                                                  */
-/* ================================================================== */
+/* ------------------------------------------------------------------ */
 export default function FacultyDashboard({ onSelectStudent, activeTab = "overview" }) {
   const [riskFilter, setRiskFilter] = useState("All");
   const [search, setSearch] = useState("");
@@ -269,76 +246,43 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
   const [aiStudent, setAiStudent] = useState(null);
   const [aiPlan, setAiPlan] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiStatus, setAiStatus] = useState("Generating AI Recovery Plan...");
+  const [aiRetrying, setAiRetrying] = useState(false);
   const [aiCopied, setAiCopied] = useState(false);
   const [aiAlertSent, setAiAlertSent] = useState(false);
   const [aiDropdownOpen, setAiDropdownOpen] = useState(false);
+  const aiRequestIdRef = useRef(0);
 
-  const generateAiPlan = useCallback(async (stu) => {
+  const generateAiPlan = useCallback(async (stu, forceRegenerate = false) => {
+    const reqId = ++aiRequestIdRef.current;
+
     setAiStudent(stu);
     setAiLoading(true);
     setAiPlan(null);
+    setAiStatus("Generating AI Recovery Plan...");
+    setAiRetrying(false);
     setAiDropdownOpen(false);
 
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY || "";
-    if (!apiKey) {
-      console.log("No VITE_GEMINI_API_KEY found — using offline fallback.");
-      await new Promise((r) => setTimeout(r, 1200));
-      setAiPlan(generateInlinePlan(stu));
-      setAiLoading(false);
-      return;
-    }
+    const { plan } = await generateStudentRecoveryPlan(stu, {
+      forceRegenerate,
+      onStatusChange: (msg, retrying) => {
+        if (aiRequestIdRef.current !== reqId) return;
+        setAiStatus(msg);
+        setAiRetrying(Boolean(retrying));
+      },
+    });
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`;
-
-    try {
-      const promptText =
-        `You are an empathetic college academic counselor at GPREC following B.Tech Scheme 2023.\n` +
-        `Student: ${stu.name} (Section: ${stu.section}, Mentor: ${stu.mentor})\n` +
-        `Attendance: ${stu.attendance}%, CGPA: ${stu.currentCgpa}\n` +
-        `Flags: ${stu.flags?.join("; ")}\n` +
-        `Subjects: ${JSON.stringify(stu.subjects)}\n\n` +
-        `Return ONLY valid JSON: {"vulnerability":"...","roadmap":{"week1":"...","week2":"...","week3":"..."},"counseling":"..."}`;
-
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: promptText }],
-            },
-          ],
-        }),
-      });
-
-      console.log("Gemini API response status:", res.status);
-
-      if (!res.ok) {
-        const errorData = await res.json();
-        console.error("Gemini API Error details:", errorData);
-        throw new Error(`HTTP ${res.status}`);
-      }
-
-      const json = await res.json();
-      const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-      const cleaned = raw.replace(/```json\s*/gi, "").replace(/```\s*/gi, "").trim();
-      const parsed = JSON.parse(cleaned);
-      setAiPlan(parsed);
-    } catch (err) {
-      console.error("Gemini API call failed, falling back to offline plan:", err);
-      setAiPlan(generateInlinePlan(stu));
-    } finally {
-      setAiLoading(false);
-    }
+    if (aiRequestIdRef.current !== reqId) return;
+    setAiPlan(plan);
+    setAiLoading(false);
+    setAiRetrying(false);
   }, []);
 
   const handleAiCopy = async () => {
-    if (!aiPlan?.counseling) return;
+    const script = aiPlan?.counselingScript || aiPlan?.counseling;
+    if (!script) return;
     try {
-      await navigator.clipboard.writeText(aiPlan.counseling);
+      await navigator.clipboard.writeText(script);
       setAiCopied(true);
       setTimeout(() => setAiCopied(false), 2000);
     } catch {}
@@ -606,9 +550,12 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
         {/* Loading */}
         {aiLoading && (
           <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white py-16 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <Loader2 size={36} className="animate-spin text-indigo-500" />
-            <p className="mt-4 text-center text-sm font-medium text-slate-600 dark:text-slate-300">
-              Analyzing Scheme 2023 CIA marks trajectory<br />and calculating attendance buffer…
+            <Loader2 size={36} className={`animate-spin ${aiRetrying ? "text-amber-500" : "text-indigo-500"}`} />
+            <p className={`mt-4 text-center text-sm font-semibold ${aiRetrying ? "text-amber-600 dark:text-amber-400" : "text-slate-700 dark:text-slate-200"}`}>
+              {aiStatus}
+            </p>
+            <p className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+              Analyzing Scheme 2023 CIA marks trajectory and attendance buffer
             </p>
             <div className="mt-6 w-full max-w-md space-y-3 px-8">
               <div className="h-4 w-full animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
@@ -688,7 +635,7 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
                 Simulate Alert
               </button>
               <button
-                onClick={() => generateAiPlan(aiStudent)}
+                onClick={() => generateAiPlan(aiStudent, true)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700"
               >
                 <Sparkles size={15} />

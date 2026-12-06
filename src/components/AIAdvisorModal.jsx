@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   X,
   Sparkles,
@@ -9,176 +9,55 @@ import {
   ShieldAlert,
   CalendarRange,
   MessageSquareHeart,
+  RotateCw,
 } from "lucide-react";
-
-/* ------------------------------------------------------------------ */
-/*  Build the LLM prompt                                               */
-/* ------------------------------------------------------------------ */
-function buildPrompt(s) {
-  return (
-    `You are an empathetic college academic counselor and subject expert at an engineering college following B.Tech Scheme 2023.\n` +
-    `Student: ${s.name} (Section: ${s.section}, Mentor: ${s.mentor || "N/A"})\n` +
-    `Overall Attendance: ${s.attendance}%\n` +
-    `Current CGPA: ${s.currentCgpa}\n` +
-    `Academic Flags: ${s.flags?.join("; ") || "None"}\n` +
-    `Subject Performance (Internal Exam 1, Exam 2 out of 40, Quizzes out of 10): ${JSON.stringify(s.subjects)}\n\n` +
-    `Generate a practical recovery action plan formatted in 3 distinct sections:\n` +
-    `1. VULNERABILITY ASSESSMENT (2-3 crisp sentences highlighting primary risks like condonation/detention or declining subject marks).\n` +
-    `2. 3-WEEK TARGETED ROADMAP (Week 1, Week 2, Week 3 concrete academic checkpoints).\n` +
-    `3. FACULTY COUNSELING SCRIPT (A supportive, non-intimidating 2-3 sentence talking script for the faculty mentor during 1-on-1 counseling).\n\n` +
-    `Return ONLY valid JSON (no markdown fences) with this exact schema:\n` +
-    `{"vulnerabilityAssessment":"...","roadmap":{"week1":"...","week2":"...","week3":"..."},"counselingScript":"..."}`
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/*  Offline / fail-safe fallback (student-aware mock)                  */
-/* ------------------------------------------------------------------ */
-function generateFallback(s) {
-  const weakest = [...s.subjects].sort(
-    (a, b) => a.internal1 + a.internal2 - (b.internal1 + b.internal2)
-  )[0];
-
-  const attSentence =
-    s.attendance < 65
-      ? `${s.name}'s overall attendance of ${s.attendance}% is below the 65% statutory minimum — this places the student in non-condonable detained/debarred territory under JNTUH regulations, and exam eligibility is directly at risk.`
-      : s.attendance < 75
-      ? `${s.name}'s attendance of ${s.attendance}% falls in the 65–75% condonation zone, requiring formal College Academic Committee (CAC) approval to appear for end-semester exams. Any further absence risks crossing the 65% non-condonable boundary.`
-      : `${s.name}'s attendance of ${s.attendance}% meets the regular eligibility threshold. The primary concern lies in internal assessment performance.`;
-
-  return {
-    vulnerabilityAssessment:
-      `${attSentence} ` +
-      `Performance in ${weakest.name} (${weakest.code}) is particularly concerning — sessional scores of ${weakest.internal1}/40 and ${weakest.internal2}/40 indicate a trajectory that could fall below the CIA pass threshold of 14/30.`,
-
-    roadmap: {
-      week1:
-        `Immediate attendance recovery: attend every scheduled lecture without exception. ` +
-        `Begin daily 45-minute focused revision of ${weakest.name} fundamentals (start from unit-1 basics). ` +
-        `Schedule an initial counseling meeting with mentor ${s.mentor || "faculty advisor"} and sign an attendance commitment pledge.`,
-      week2:
-        `Attempt practice problem sets for ${weakest.name} and all subjects with projected CIA below 15/30. ` +
-        `Attend department-run peer-tutoring or remedial sessions. ` +
-        `Maintain 100% attendance this week to positively impact the cumulative percentage.`,
-      week3:
-        `Take a timed self-assessment mock test for each subject and review answers critically. ` +
-        `Meet mentor to discuss progress, revisit weak topics identified in Weeks 1–2, and finalise an end-semester exam preparation schedule. ` +
-        `Submit any pending lab records or assignments to avoid further penalty.`,
-    },
-
-    counselingScript:
-      `"${s.name}, I've been reviewing your academic data and I genuinely want us to work together to get you back on a strong footing. ` +
-      `Your earlier work shows real capability, and with a focused effort over the next three weeks I'm confident we can make meaningful progress. ` +
-      `Let's pinpoint the specific areas where you need the most support and build a realistic plan — I'm here to help, not to judge."`,
-  };
-}
-
-/* ------------------------------------------------------------------ */
-/*  Parse Gemini response → structured plan object                     */
-/* ------------------------------------------------------------------ */
-function parseResponse(raw) {
-  const cleaned = raw
-    .replace(/```json\s*/gi, "")
-    .replace(/```\s*/gi, "")
-    .trim();
-
-  try {
-    const obj = JSON.parse(cleaned);
-    if (obj.vulnerabilityAssessment && obj.roadmap && obj.counselingScript) {
-      return obj;
-    }
-  } catch {}
-
-  const grab = (key) => {
-    const m = cleaned.match(
-      new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`, "s")
-    );
-    return m?.[1]?.replace(/\\"/g, '"').replace(/\\n/g, "\n") || null;
-  };
-
-  return {
-    vulnerabilityAssessment:
-      grab("vulnerabilityAssessment") ||
-      "Unable to parse vulnerability assessment from the AI response.",
-    roadmap: {
-      week1: grab("week1") || "Focus on attendance recovery and subject fundamentals.",
-      week2: grab("week2") || "Practice problem sets and attend remedial sessions.",
-      week3: grab("week3") || "Self-assessment mock tests and mentor review.",
-    },
-    counselingScript:
-      grab("counselingScript") ||
-      "Schedule a supportive 1-on-1 meeting to discuss a realistic recovery plan.",
-  };
-}
+import { generateStudentRecoveryPlan } from "../utils/geminiAdvisor";
 
 /* ================================================================== */
 /*  COMPONENT                                                          */
 /* ================================================================== */
 export default function AIAdvisorModal({ student, onClose }) {
   const [loading, setLoading] = useState(true);
+  const [statusMessage, setStatusMessage] = useState("Generating AI Recovery Plan...");
+  const [isRetrying, setIsRetrying] = useState(false);
   const [planData, setPlanData] = useState(null);
   const [copied, setCopied] = useState(false);
   const [alertSent, setAlertSent] = useState(false);
+  const requestIdRef = useRef(0);
 
   /* ---- Generate / fetch plan ---- */
-  const generatePlan = useCallback(async () => {
-    setLoading(true);
-    setPlanData(null);
+  const generatePlan = useCallback(
+    async (forceRegenerate = false) => {
+      if (!student) return;
+      const reqId = ++requestIdRef.current;
 
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+      setLoading(true);
+      setPlanData(null);
+      setStatusMessage("Generating AI Recovery Plan...");
+      setIsRetrying(false);
 
-    // No API key → immediate offline fallback
-    if (!apiKey) {
-      console.log("No VITE_GEMINI_API_KEY found — using offline fallback.");
-      await new Promise((r) => setTimeout(r, 1400));
-      setPlanData(generateFallback(student));
-      setLoading(false);
-      return;
-    }
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`;
-
-    try {
-      const promptText = buildPrompt(student);
-
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
+      const { plan } = await generateStudentRecoveryPlan(student, {
+        forceRegenerate,
+        onStatusChange: (msg, retrying) => {
+          if (requestIdRef.current !== reqId) return;
+          setStatusMessage(msg);
+          setIsRetrying(Boolean(retrying));
         },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: promptText }],
-            },
-          ],
-        }),
       });
 
-      console.log("Gemini API response status:", res.status);
-
-      if (!res.ok) {
-        const errorData = await res.json();
-        console.error("Gemini API Error details:", errorData);
-        throw new Error(`HTTP ${res.status}`);
-      }
-
-      const json = await res.json();
-      const text = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-      if (!text) throw new Error("Empty Gemini response");
-
-      setPlanData(parseResponse(text));
-    } catch (err) {
-      console.error("Gemini API call failed, falling back to offline plan:", err);
-      setPlanData(generateFallback(student));
-    } finally {
+      if (requestIdRef.current !== reqId) return;
+      setPlanData(plan);
       setLoading(false);
-    }
-  }, [student]);
+      setIsRetrying(false);
+    },
+    [student]
+  );
 
   useEffect(() => {
-    if (student) generatePlan();
+    if (student) generatePlan(false);
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [student, generatePlan]);
 
   if (!student) return null;
@@ -250,11 +129,23 @@ export default function AIAdvisorModal({ student, onClose }) {
         {loading ? (
           /* ---------- Loading skeleton ---------- */
           <div className="flex flex-col items-center justify-center py-16">
-            <Loader2 size={36} className="animate-spin text-indigo-500" />
-            <p className="mt-4 text-center text-sm font-medium text-slate-600 dark:text-slate-300">
-              Analyzing Scheme 2023 CIA marks trajectory
-              <br />
-              and calculating attendance buffer…
+            <Loader2
+              size={36}
+              className={`animate-spin ${
+                isRetrying ? "text-amber-500" : "text-indigo-500"
+              }`}
+            />
+            <p
+              className={`mt-4 text-center text-sm font-semibold ${
+                isRetrying
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-slate-700 dark:text-slate-200"
+              }`}
+            >
+              {statusMessage}
+            </p>
+            <p className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+              Analyzing Scheme 2023 CIA marks trajectory and attendance buffer
             </p>
             <div className="mt-6 w-full max-w-md space-y-3">
               <div className="h-4 w-full animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
@@ -343,6 +234,15 @@ export default function AIAdvisorModal({ student, onClose }) {
             >
               <BellRing size={15} />
               Simulate Alert
+            </button>
+
+            {/* Regenerate */}
+            <button
+              onClick={() => generatePlan(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+            >
+              <RotateCw size={15} />
+              Regenerate
             </button>
 
             {/* Close */}
