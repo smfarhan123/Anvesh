@@ -12,11 +12,19 @@ import {
   LogOut,
   Sun,
   Moon,
+  Users,
+  UserCog,
+  ShieldCheck,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
-/*  Navigation items for Faculty and Student roles                     */
+/*  Navigation items per locked role                                   */
 /* ------------------------------------------------------------------ */
+const adminNavItems = [
+  { name: "Student Management", icon: Users },
+  { name: "Faculty Roster", icon: UserCog },
+];
+
 const facultyNavItems = [
   { name: "Overview", icon: LayoutDashboard },
   { name: "At-Risk Students", icon: AlertTriangle },
@@ -31,21 +39,34 @@ const studentNavItems = [
   { name: "AI Recovery Plan", icon: Sparkles },
 ];
 
-/* ------------------------------------------------------------------ */
-/*  Semester options                                                    */
-/* ------------------------------------------------------------------ */
 const semesters = [
   "Semester 4 - Spring 2026",
   "Semester 3 - Fall 2025",
 ];
+
+const roleBadgeConfig = {
+  admin: {
+    label: "Admin Control",
+    classes:
+      "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-800/60 dark:bg-violet-950/60 dark:text-violet-300",
+  },
+  faculty: {
+    label: "Faculty Portal",
+    classes:
+      "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/60 dark:text-indigo-300",
+  },
+  student: {
+    label: "Student Portal",
+    classes:
+      "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/60 dark:text-sky-300",
+  },
+};
 
 /* ------------------------------------------------------------------ */
 /*  Layout Component                                                   */
 /* ------------------------------------------------------------------ */
 export default function Layout({
   children,
-  view: viewProp,
-  onViewChange,
   user,
   onLogout,
   activeTab: activeTabProp,
@@ -53,30 +74,36 @@ export default function Layout({
   darkMode,
   setDarkMode,
 }) {
-  const [activeNavInternal, setActiveNavInternal] = useState("overview");
+  const [activeNavInternal, setActiveNavInternal] = useState("Overview");
   const [semester, setSemester] = useState(semesters[0]);
   const [semesterOpen, setSemesterOpen] = useState(false);
-  const [viewInternal, setViewInternal] = useState("faculty");
 
-  // Use controlled props if provided, otherwise fall back to internal state
-  const view = viewProp ?? viewInternal;
-  const setView = onViewChange ?? setViewInternal;
+  const role = user?.role || "faculty";
   const activeNav = activeTabProp ?? activeNavInternal;
   const setActiveNav = setActiveTabProp ?? setActiveNavInternal;
 
-  // Determine role and active nav items
-  const isStudent = user?.role === "student" || view === "student";
-  const navItems = isStudent ? studentNavItems : facultyNavItems;
+  const navItems =
+    role === "admin"
+      ? adminNavItems
+      : role === "student"
+      ? studentNavItems
+      : facultyNavItems;
 
-  // Derive display name and subtitle from user prop
   const displayName =
-    user?.role === "faculty"
-      ? user.data?.name || "Faculty"
-      : user?.data?.name || "Student";
+    user?.data?.full_name ||
+    user?.data?.name ||
+    (role === "admin" ? "System Administrator" : role === "faculty" ? "Faculty" : "Student");
+
   const displaySub =
-    user?.role === "faculty"
-      ? "Faculty"
-      : user?.data?.rollNo || "Student";
+    role === "admin"
+      ? "System Administrator"
+      : role === "faculty"
+      ? user?.data?.department
+        ? `Faculty · ${user.data.department}`
+        : "Faculty"
+      : user?.data?.roll_no || user?.data?.rollNo || "Student";
+
+  const roleBadge = roleBadgeConfig[role] || roleBadgeConfig.faculty;
 
   const isItemActive = (itemName) => {
     if (!activeNav) return false;
@@ -91,6 +118,8 @@ export default function Layout({
     if (itemName === "Attendance Simulator" && (a === "attendance simulator" || a === "simulator")) return true;
     if (itemName === "CIA & Marks" && (a === "cia & marks" || a === "cia" || a === "marks")) return true;
     if (itemName === "AI Recovery Plan" && (a === "ai recovery plan" || a === "recovery plan" || a === "plan")) return true;
+    if (itemName === "Student Management" && a === "student management") return true;
+    if (itemName === "Faculty Roster" && a === "faculty roster") return true;
     return false;
   };
 
@@ -126,7 +155,6 @@ export default function Layout({
                       : "text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                   }`}
               >
-                {/* Active indicator bar */}
                 {isActive && (
                   <span className="absolute left-0 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-indigo-600" />
                 )}
@@ -145,7 +173,7 @@ export default function Layout({
           })}
         </nav>
 
-        {/* --- Sidebar Footer (optional branding) --- */}
+        {/* --- Sidebar Footer --- */}
         <div className="border-t border-slate-200 px-6 py-4 dark:border-slate-800">
           <p className="text-xs text-slate-400 dark:text-slate-500">
             © 2026 AcademiPulse &middot; GPREC
@@ -198,39 +226,14 @@ export default function Layout({
             )}
           </div>
 
-          {/* Right side — View toggle + Theme switcher + Profile + Sign Out */}
+          {/* Right side — Locked Role Badge + Theme switcher + Profile + Sign Out */}
           <div className="flex items-center gap-4">
-            {/* View Toggle Pill */}
-            <div className="flex rounded-full border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800">
-              <button
-                onClick={() => {
-                  setView("faculty");
-                  setActiveNav("Overview");
-                }}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors
-                  ${
-                    view === "faculty"
-                      ? "bg-white text-indigo-700 shadow-sm dark:bg-slate-700 dark:text-indigo-300"
-                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-                  }`}
-              >
-                Faculty View
-              </button>
-              <button
-                onClick={() => {
-                  setView("student");
-                  setActiveNav("My Overview");
-                }}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors
-                  ${
-                    view === "student"
-                      ? "bg-white text-indigo-700 shadow-sm dark:bg-slate-700 dark:text-indigo-300"
-                      : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-                  }`}
-              >
-                Student View
-              </button>
-            </div>
+            <span
+              className={`hidden items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold sm:inline-flex ${roleBadge.classes}`}
+            >
+              {role === "admin" && <ShieldCheck size={13} />}
+              {roleBadge.label}
+            </span>
 
             {/* Dark Mode / Light Mode Switcher */}
             {setDarkMode && (

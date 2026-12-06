@@ -30,28 +30,37 @@
  * }}
  */
 export function calculateTheoryInternal(sub) {
+  const internal1 = Number(sub.internal1 ?? sub.s1 ?? 0);
+  const internal2 = Number(sub.internal2 ?? sub.s2 ?? 0);
+  const hasSplitQuizzes =
+    sub.quiz1 !== undefined || sub.quiz2 !== undefined;
+  const quiz1 = hasSplitQuizzes ? Number(sub.quiz1 ?? 0) : Number(sub.quiz ?? 0);
+  const quiz2 = hasSplitQuizzes ? Number(sub.quiz2 ?? 0) : Number(sub.quiz ?? 0);
+
   // ---------- validation ----------
-  if (sub.internal1 > 40 || sub.internal2 > 40) {
+  if (internal1 > 40 || internal2 > 40) {
     throw new RangeError(
-      `Internal marks must be ≤ 40. Received internal1=${sub.internal1}, internal2=${sub.internal2}`
+      `Internal marks must be ≤ 40. Received internal1=${internal1}, internal2=${internal2}`
     );
   }
-  if (sub.quiz1 > 10 || sub.quiz2 > 10) {
+  if (quiz1 > 10 || quiz2 > 10) {
     throw new RangeError(
-      `Quiz marks must be ≤ 10. Received quiz1=${sub.quiz1}, quiz2=${sub.quiz2}`
+      `Quiz marks must be ≤ 10. Received quiz1=${quiz1}, quiz2=${quiz2}`
     );
   }
 
   // ---------- sessional (out of 20) ----------
-  const betterScore = Math.max(sub.internal1, sub.internal2);
-  const otherScore = Math.min(sub.internal1, sub.internal2);
+  const betterScore = Math.max(internal1, internal2);
+  const otherScore = Math.min(internal1, internal2);
   const weightedSessional = Number(
     (betterScore * 0.8 + otherScore * 0.2).toFixed(2)
   );
   const sessional20 = Number((weightedSessional / 2).toFixed(2));
 
   // ---------- quiz (out of 10) ----------
-  const quiz10 = Number(((sub.quiz1 + sub.quiz2) / 2).toFixed(2));
+  const quiz10 = hasSplitQuizzes
+    ? Number(((quiz1 + quiz2) / 2).toFixed(2))
+    : Number(Number(sub.quiz ?? 0).toFixed(2));
 
   // ---------- total CIA (out of 30) ----------
   const totalCIA30 = Number((sessional20 + quiz10).toFixed(2));

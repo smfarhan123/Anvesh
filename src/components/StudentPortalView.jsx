@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import {
   CalendarCheck,
   GraduationCap,
@@ -10,25 +10,21 @@ import {
   TrendingDown,
   Minus,
   SlidersHorizontal,
-  CalendarRange,
   Sparkles,
   UserCircle,
   AlertTriangle,
   CheckCircle2,
   FileText,
   Award,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import {
   calculateTheoryInternal,
   getAttendanceCategory,
 } from "../utils/scheme2023";
-import students from "../data/students.json";
-
-/* ------------------------------------------------------------------ */
-/*  Default student (Shaik Farhan – 239X1A05D1)                        */
-/* ------------------------------------------------------------------ */
-const DEFAULT_STUDENT =
-  students.find((s) => s.id === "239X1A05D1") || students[0];
+import { fetchSingleStudentRecord } from "../lib/academiService";
 
 /* ------------------------------------------------------------------ */
 /*  Attendance status banner config                                    */
@@ -104,8 +100,42 @@ function endSemTarget(cia30) {
 /* ================================================================== */
 /*  COMPONENT                                                          */
 /* ================================================================== */
-export default function StudentPortalView({ student: studentProp, activeTab }) {
-  const student = studentProp || DEFAULT_STUDENT;
+export default function StudentPortalView({ user, student: studentProp, activeTab }) {
+  const rollNoToLoad =
+    studentProp?.rollNo || user?.roll_no || user?.rollNo || "";
+
+  const [student, setStudent] = useState(studentProp || null);
+  const [loading, setLoading] = useState(!studentProp);
+  const [loadError, setLoadError] = useState("");
+
+  const loadStudent = useCallback(async () => {
+    if (!rollNoToLoad) {
+      setLoadError("No student roll number associated with this account.");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError("");
+    try {
+      const liveRecord = await fetchSingleStudentRecord(rollNoToLoad);
+      if (!liveRecord) {
+        setLoadError("Student record not found. Contact your administrator.");
+      } else {
+        setStudent(liveRecord);
+      }
+    } catch (err) {
+      console.error("Failed to fetch student record:", err);
+      setLoadError(err.message || "Unable to load your academic record.");
+    } finally {
+      setLoading(false);
+    }
+  }, [rollNoToLoad]);
+
+  useEffect(() => {
+    if (!studentProp) {
+      loadStudent();
+    }
+  }, [studentProp, loadStudent]);
 
   // Normalize active tab
   const normTab = (activeTab || "My Overview").toLowerCase().trim();
@@ -120,7 +150,7 @@ export default function StudentPortalView({ student: studentProp, activeTab }) {
 
   // Approximate base: 100 semester classes
   const totalSoFar = 100;
-  const attendedSoFar = Math.round((student.attendance / 100) * totalSoFar);
+  const attendedSoFar = Math.round(((student?.attendance ?? 0) / 100) * totalSoFar);
 
   const projectedAtt = useMemo(() => {
     const newTotal = totalSoFar + totalUpcoming;
@@ -129,19 +159,6 @@ export default function StudentPortalView({ student: studentProp, activeTab }) {
   }, [totalUpcoming, planToAttend, attendedSoFar]);
 
   const projectedCat = getAttendanceCategory(projectedAtt);
-
-  /* ---- Attendance category & banner ---- */
-  const attCat = getAttendanceCategory(student.attendance);
-  const banner = bannerStyles[attCat.color];
-  const BannerIcon = banner.Icon;
-
-  /* ---- CIA data ---- */
-  const subjectCIA = student.subjects.map((sub) => ({
-    ...sub,
-    cia: calculateTheoryInternal(sub),
-  }));
-
-  const atRiskSubjectsCount = subjectCIA.filter((s) => s.cia.totalCIA30 < 14).length;
 
   /* ---- Roadmap checkpoints state ---- */
   const [checklist, setChecklist] = useState({
@@ -155,6 +172,49 @@ export default function StudentPortalView({ student: studentProp, activeTab }) {
   const toggleCheck = (id) => {
     setChecklist((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white py-20 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <Loader2 size={32} className="animate-spin text-indigo-500" />
+        <p className="mt-3 text-sm font-medium text-slate-600 dark:text-slate-300">
+          Loading your live Scheme 2023 record…
+        </p>
+      </div>
+    );
+  }
+
+  if (loadError || !student) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+        <span className="flex items-center gap-2 font-medium">
+          <AlertCircle size={18} />
+          {loadError || "No student record available."}
+        </span>
+        <button
+          type="button"
+          onClick={loadStudent}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+        >
+          <RefreshCw size={13} />
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  /* ---- Attendance category & banner ---- */
+  const attCat = getAttendanceCategory(student.attendance);
+  const banner = bannerStyles[attCat.color];
+  const BannerIcon = banner.Icon;
+
+  /* ---- CIA data ---- */
+  const subjectCIA = (student.subjects || []).map((sub) => ({
+    ...sub,
+    cia: calculateTheoryInternal(sub),
+  }));
+
+  const atRiskSubjectsCount = subjectCIA.filter((s) => s.cia.totalCIA30 < 14).length;
 
   /* ---- Shared Student Header ---- */
   const renderHeaderCard = () => (
@@ -183,7 +243,10 @@ export default function StudentPortalView({ student: studentProp, activeTab }) {
               {student.rollNo} &middot; Section {student.section} &middot; B.Tech Computer Science (Scheme 2023)
             </p>
             <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
-              Assigned Mentor: <span className="font-medium text-slate-600 dark:text-slate-300">{student.mentor || "Not Assigned"}</span>
+              Section / Dept: <span className="font-medium text-slate-600 dark:text-slate-300">{student.department || student.section}</span>
+              {student.email && (
+                <> &middot; {student.email}</>
+              )}
             </p>
           </div>
         </div>
@@ -650,7 +713,7 @@ export default function StudentPortalView({ student: studentProp, activeTab }) {
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">Personalized AI Academic Recovery Plan</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Supervised by Mentor: <strong className="text-slate-700 dark:text-slate-200">{student.mentor || "Dr. K. Govardhan Reddy"}</strong>
+                Supervised by Department Faculty Advisor
               </p>
             </div>
           </div>
@@ -703,7 +766,7 @@ export default function StudentPortalView({ student: studentProp, activeTab }) {
                   className="rounded text-indigo-600 focus:ring-indigo-500"
                 />
                 <span className={checklist.w1_2 ? "line-through opacity-70" : ""}>
-                  Schedule 1-on-1 counseling meeting with {student.mentor}
+                  Schedule 1-on-1 counseling meeting with your faculty mentor
                 </span>
               </label>
             </div>

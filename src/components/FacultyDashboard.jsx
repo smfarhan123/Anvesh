@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useRef } from "react";
+import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import {
   Users,
   ShieldAlert,
@@ -14,6 +14,8 @@ import {
   CalendarRange,
   MessageSquareHeart,
   ChevronDown,
+  RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import {
   BarChart,
@@ -26,7 +28,7 @@ import {
   Legend,
 } from "recharts";
 
-import students from "../data/students.json";
+import { fetchAllStudentsWithRecords } from "../lib/academiService";
 import { calculateTheoryInternal, getAttendanceCategory } from "../utils/scheme2023";
 import { generateStudentRecoveryPlan } from "../utils/geminiAdvisor";
 
@@ -165,14 +167,41 @@ function StudentTable({ list, onSelectStudent }) {
 /*  FACULTY DASHBOARD                                                  */
 /* ------------------------------------------------------------------ */
 export default function FacultyDashboard({ onSelectStudent, activeTab = "overview" }) {
+  const [students, setStudents] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [riskFilter, setRiskFilter] = useState("All");
   const [search, setSearch] = useState("");
+
+  const loadStudents = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const data = await fetchAllStudentsWithRecords();
+      setStudents(data);
+    } catch (err) {
+      console.error("Failed to fetch students from Supabase:", err);
+      setLoadError(err.message || "Failed to load student records from Supabase.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStudents();
+  }, [loadStudents]);
 
   /* ---- KPI values ---- */
   const totalStudents = students.length;
   const criticalCount = students.filter((s) => s.riskLevel === "Critical").length;
-  const avgAttendance = round(students.reduce((sum, s) => sum + s.attendance, 0) / totalStudents);
-  const avgCgpa = round(students.reduce((sum, s) => sum + s.currentCgpa, 0) / totalStudents, 2);
+  const avgAttendance =
+    totalStudents > 0
+      ? round(students.reduce((sum, s) => sum + s.attendance, 0) / totalStudents)
+      : 0;
+  const avgCgpa =
+    totalStudents > 0
+      ? round(students.reduce((sum, s) => sum + s.currentCgpa, 0) / totalStudents, 2)
+      : 0;
 
   /* ---- Chart: avg attendance per subject ---- */
   const subjectAttendanceData = useMemo(() => {
@@ -188,7 +217,7 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
       subject: name,
       avgAttendance: round(total / count),
     }));
-  }, []);
+  }, [students]);
 
   /* ---- Chart: sessional 1 vs sessional 2 class averages ---- */
   const sessionalData = useMemo(() => {
@@ -206,7 +235,7 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
       "Sessional 1 Avg": round(s1 / count),
       "Sessional 2 Avg": round(s2 / count),
     }));
-  }, []);
+  }, [students]);
 
   /* ---- Filtered student list ---- */
   const filteredStudents = useMemo(() => {
@@ -217,7 +246,7 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
       list = list.filter((s) => s.name.toLowerCase().includes(q) || s.rollNo.toLowerCase().includes(q));
     }
     return list;
-  }, [riskFilter, search]);
+  }, [students, riskFilter, search]);
 
   /* ---- Subject heatmap data ---- */
   const heatmapData = useMemo(() => {
@@ -240,7 +269,7 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
       avgS1: round(m.s1Total / m.count),
       avgS2: round(m.s2Total / m.count),
     }));
-  }, []);
+  }, [students]);
 
   /* ---- AI Advisor state ---- */
   const [aiStudent, setAiStudent] = useState(null);
@@ -295,6 +324,36 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
   const isHeatmap = normTab === "heatmap" || normTab === "subject heatmap";
   const isAdvisor = normTab === "advisor" || normTab === "ai advisor";
   const isOverview = normTab === "overview" || (!isAtRisk && !isHeatmap && !isAdvisor);
+
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white py-20 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <Loader2 size={32} className="animate-spin text-indigo-500" />
+        <p className="mt-3 text-sm font-medium text-slate-600 dark:text-slate-300">
+          Syncing live student records from Supabase…
+        </p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+        <span className="flex items-center gap-2 font-medium">
+          <AlertCircle size={18} />
+          {loadError}
+        </span>
+        <button
+          type="button"
+          onClick={loadStudents}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+        >
+          <RefreshCw size={13} />
+          Retry
+        </button>
+      </div>
+    );
+  }
 
   /* ================================================================ */
   /*  TAB: OVERVIEW                                                    */
@@ -359,15 +418,25 @@ export default function FacultyDashboard({ onSelectStudent, activeTab = "overvie
                 </button>
               ))}
             </div>
-            <div className="relative">
-              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search name or roll no…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-700 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:ring-indigo-950 sm:w-64"
-              />
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search name or roll no…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-700 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:ring-indigo-950 sm:w-64"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={loadStudents}
+                title="Refresh from Supabase"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <RefreshCw size={15} />
+              </button>
             </div>
           </div>
           <StudentTable list={filteredStudents} onSelectStudent={onSelectStudent} />
