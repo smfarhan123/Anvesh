@@ -6,6 +6,24 @@ const RETRY_DELAY_MS = 1500;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function stripCodeFences(raw) {
+  return raw.replace(/```json\s*/gi, "").replace(/```\s*/gi, "").trim();
+}
+
+function getWeakestSubject(student) {
+  const subjects = student?.subjects || [];
+  if (subjects.length === 0) {
+    return { code: "CST202", name: "Core Theory", internal1: 18, internal2: 20 };
+  }
+  return [...subjects].sort((a, b) => {
+    const a1 = Number(a.internal1 ?? a.s1 ?? 0);
+    const a2 = Number(a.internal2 ?? a.s2 ?? 0);
+    const b1 = Number(b.internal1 ?? b.s1 ?? 0);
+    const b2 = Number(b.internal2 ?? b.s2 ?? 0);
+    return a1 + a2 - (b1 + b2);
+  })[0];
+}
+
 /**
  * Builds a concise Scheme 2023 recovery prompt (under 250 words total).
  * @param {object} s — student record
@@ -28,14 +46,36 @@ export function buildAdvisorPrompt(s) {
 }
 
 /**
+ * Builds a concise prompt for the Student Portal AI Recovery Plan tab,
+ * generating a personalized mentor note plus 3 weekly goals & checklists.
+ */
+export function buildStudentChecklistPrompt(s) {
+  return (
+    `You are an empathetic GPREC faculty mentor guiding ${s.name} (${s.rollNo}, ${s.section || s.department || "CSE-D"}) under B.Tech Scheme 2023.\n` +
+    `Overall Attendance: ${s.attendance}% | Current CGPA: ${s.currentCgpa} | Risk: ${s.riskLevel}\n` +
+    `Academic Flags: ${s.flags?.join("; ") || "None"}\n` +
+    `Subjects (s1, s2 out of 40; quiz out of 10; attendance %): ${JSON.stringify(s.subjects)}\n\n` +
+    `Keep the entire JSON concise (under 230 words total). Personalize every field to the student's actual attendance and weakest subjects.\n` +
+    `- counselingNote: 2-3 warm, encouraging first-person mentor sentences addressing ${s.name} directly.\n` +
+    `- weeks: array of exactly 3 objects for Week 1, Week 2, Week 3. Each object has:\n` +
+    `  * title: short 3-5 word phase title\n` +
+    `  * priority: "Critical" (week 1), "High" (week 2), or "Essential" (week 3)\n` +
+    `  * summary: 1-2 crisp sentences describing that week's academic & attendance focus\n` +
+    `  * tasks: array of 2 concrete, short checklist items (each under 12 words) naming specific courses or targets when relevant.\n\n` +
+    `Return ONLY valid JSON (no markdown fences) with this exact schema:\n` +
+    `{"counselingNote":"...","weeks":[{"title":"...","priority":"Critical","summary":"...","tasks":["...","..."]},{"title":"...","priority":"High","summary":"...","tasks":["...","..."]},{"title":"...","priority":"Essential","summary":"...","tasks":["...","..."]}]}`
+  );
+}
+
+/**
  * Student-aware offline fallback plan used when no API key is configured
- * or when all Gemini API attempts fail.
+ * or when all Gemini API attempts fail (Faculty Advisor modal & tab).
  * @param {object} s — student record
  */
 export function generateOfflineFallback(s) {
-  const weakest = [...s.subjects].sort(
-    (a, b) => a.internal1 + a.internal2 - (b.internal1 + b.internal2)
-  )[0];
+  const weakest = getWeakestSubject(s);
+  const s1 = weakest.internal1 ?? weakest.s1 ?? 0;
+  const s2 = weakest.internal2 ?? weakest.s2 ?? 0;
 
   const attSentence =
     s.attendance < 65
@@ -47,7 +87,7 @@ export function generateOfflineFallback(s) {
   return {
     vulnerabilityAssessment:
       `${attSentence} ` +
-      `Performance in ${weakest.name} (${weakest.code}) is concerning (${weakest.internal1}/40 and ${weakest.internal2}/40), risking the 14/30 CIA threshold.`,
+      `Performance in ${weakest.name} (${weakest.code}) is concerning (${s1}/40 and ${s2}/40), risking the 14/30 CIA threshold.`,
 
     roadmap: {
       week1:
@@ -65,14 +105,65 @@ export function generateOfflineFallback(s) {
 }
 
 /**
+ * Student-aware offline fallback for the Student Portal AI Recovery Plan tab.
+ * @param {object} s — student record
+ */
+export function generateStudentChecklistFallback(s) {
+  const weakest = getWeakestSubject(s);
+  const attFocus =
+    s.attendance < 65
+      ? `getting your attendance (${s.attendance}%) back above the 65% threshold immediately`
+      : s.attendance < 75
+      ? `pushing your attendance (${s.attendance}%) safely toward the 75% regular threshold`
+      : `maintaining your ${s.attendance}% attendance while boosting internal scores`;
+
+  return {
+    counselingNote:
+      `${s.name}, our priority is ${attFocus} and strengthening concepts in ${weakest.name} (${weakest.code}). ` +
+      `Follow this 3-week targeted roadmap consistently, attend scheduled remedial sessions, and check in with your faculty advisor every Friday.`,
+    weeks: [
+      {
+        title: "Foundation & Mandatory Attendance",
+        priority: "Critical",
+        summary: `Attend 100% of scheduled lectures without exception${
+          s.attendance < 75
+            ? " and initiate CAC condonation documentation if required"
+            : ""
+        }. Dedicate 45 minutes daily to ${weakest.name} (${weakest.code}) fundamentals.`,
+        tasks: [
+          "Attend all scheduled lectures without missing any session",
+          `Review core ${weakest.code} units and meet your faculty mentor`,
+        ],
+      },
+      {
+        title: "Problem Solving & Remedial Sessions",
+        priority: "High",
+        summary: `Complete targeted problem sets for ${weakest.name} and any subject trending below 15/30 CIA. Join peer-study groups and faculty remedial tutorials.`,
+        tasks: [
+          `Complete 2 timed practice sets for ${weakest.code}`,
+          "Attend department remedial tutoring session",
+        ],
+      },
+      {
+        title: "Self-Assessment & End-Sem Prep",
+        priority: "Essential",
+        summary:
+          "Take full-length timed mock papers under exam conditions to lock in your End-Semester target (minimum 25/70 and 40/100 combined aggregate).",
+        tasks: [
+          "Complete one timed mock paper for every course",
+          "Review weak topics with your faculty advisor before exams",
+        ],
+      },
+    ],
+  };
+}
+
+/**
  * Parses raw Gemini text output into the normalized recovery plan object.
  * @param {string} raw
  */
 export function parseGeminiPlan(raw) {
-  const cleaned = raw
-    .replace(/```json\s*/gi, "")
-    .replace(/```\s*/gi, "")
-    .trim();
+  const cleaned = stripCodeFences(raw);
 
   try {
     const obj = JSON.parse(cleaned);
@@ -117,6 +208,44 @@ export function parseGeminiPlan(raw) {
       grab("counseling") ||
       "Schedule a supportive 1-on-1 meeting to discuss a realistic recovery plan.",
   };
+}
+
+/**
+ * Parses raw Gemini text into the Student Portal checklist plan structure.
+ * @param {string} raw
+ * @param {object} student
+ */
+export function parseStudentChecklistPlan(raw, student) {
+  const cleaned = stripCodeFences(raw);
+  const fallback = generateStudentChecklistFallback(student);
+
+  try {
+    const obj = JSON.parse(cleaned);
+    if (obj?.counselingNote && Array.isArray(obj.weeks) && obj.weeks.length > 0) {
+      const normalizedWeeks = [0, 1, 2].map((idx) => {
+        const w = obj.weeks[idx] || fallback.weeks[idx];
+        const fb = fallback.weeks[idx];
+        const tasks = Array.isArray(w.tasks) && w.tasks.length > 0
+          ? w.tasks.map((t) => String(t).trim()).filter(Boolean)
+          : fb.tasks;
+        return {
+          title: String(w.title || fb.title).trim(),
+          priority: String(w.priority || fb.priority).trim(),
+          summary: String(w.summary || fb.summary).trim(),
+          tasks,
+        };
+      });
+
+      return {
+        counselingNote: String(obj.counselingNote).trim(),
+        weeks: normalizedWeeks,
+      };
+    }
+  } catch {
+    // Fall back to student-aware template if malformed
+  }
+
+  return fallback;
 }
 
 /**
@@ -200,78 +329,26 @@ export async function fetchGeminiWithRetry(
 }
 
 /**
- * Reads a cached recovery plan for the given student from sessionStorage.
- * @param {string} rollNo
+ * Shared Gemini invocation pipeline with thinkingBudget=0, primary -> fallback
+ * model switching, and retry status updates.
  */
-function readCachedPlan(rollNo) {
-  try {
-    const raw = sessionStorage.getItem(`ai_plan_${rollNo}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (
-      parsed?.vulnerabilityAssessment &&
-      parsed?.roadmap &&
-      parsed?.counselingScript
-    ) {
-      return parsed;
-    }
-  } catch {
-    // Ignore storage/parse issues
-  }
-  return null;
-}
-
-/**
- * Saves a successful live Gemini plan to sessionStorage.
- * @param {string} rollNo
- * @param {object} plan
- */
-function writeCachedPlan(rollNo, plan) {
-  try {
-    sessionStorage.setItem(`ai_plan_${rollNo}`, JSON.stringify(plan));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-/**
- * Generates an AI recovery plan for a student with sessionStorage caching,
- * thinkingBudget=0 optimization, AbortController timeout/retries,
- * gemini-3.8-flash -> gemini-2.5-flash fallback, and offline fallback.
- *
- * @param {object} student
- * @param {{ forceRegenerate?: boolean, onStatusChange?: (msg: string, isRetrying?: boolean) => void }} [options]
- * @returns {Promise<{ plan: object, source: "cache" | "live" | "fallback" }>}
- */
-export async function generateStudentRecoveryPlan(student, options = {}) {
-  const { forceRegenerate = false, onStatusChange } = options;
-
-  if (!forceRegenerate) {
-    const cached = readCachedPlan(student.rollNo);
-    if (cached) {
-      return { plan: cached, source: "cache" };
-    }
-  }
-
+async function callGeminiText(
+  promptText,
+  { temperature = 0.7, maxOutputTokens = 600, onStatusChange } = {}
+) {
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY || "";
-  if (!apiKey) {
-    onStatusChange?.("Generating offline recovery plan...", false);
-    await delay(400);
-    return { plan: generateOfflineFallback(student), source: "fallback" };
-  }
-
-  onStatusChange?.("Generating AI Recovery Plan...", false);
+  if (!apiKey) return null;
 
   const payload = {
     contents: [
       {
         role: "user",
-        parts: [{ text: buildAdvisorPrompt(student) }],
+        parts: [{ text: promptText }],
       },
     ],
     generationConfig: {
-      temperature: 0.7,
-      maxOutputTokens: 600,
+      temperature,
+      maxOutputTokens,
       thinkingConfig: { thinkingBudget: 0 },
     },
   };
@@ -293,36 +370,120 @@ export async function generateStudentRecoveryPlan(student, options = {}) {
       primaryErr
     );
     onStatusChange?.("Server busy, retrying with backup model...", true);
-    try {
-      // If primary failed fast (e.g. 404/400), give backup full retries;
-      // if primary hit 503/429, allow 1 retry on backup; if primary timed out, try once.
-      const backupRetries = primaryErr.isTimeout
-        ? 0
-        : primaryErr.status === 503 || primaryErr.status === 429
-        ? 1
-        : 2;
-      json = await fetchGeminiWithRetry(
-        fallbackEndpoint,
-        payload,
-        backupRetries,
-        onStatusChange
-      );
-    } catch (fallbackErr) {
-      console.error(
-        "Gemini API call failed on both models, using offline fallback:",
-        fallbackErr
-      );
-      return { plan: generateOfflineFallback(student), source: "fallback" };
+    const backupRetries = primaryErr.isTimeout
+      ? 0
+      : primaryErr.status === 503 || primaryErr.status === 429
+      ? 1
+      : 2;
+    json = await fetchGeminiWithRetry(
+      fallbackEndpoint,
+      payload,
+      backupRetries,
+      onStatusChange
+    );
+  }
+
+  return json?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+}
+
+function readSessionJson(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionJson(key, value) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Generates an AI recovery plan for a student (Faculty Advisor modal & tab).
+ */
+export async function generateStudentRecoveryPlan(student, options = {}) {
+  const { forceRegenerate = false, onStatusChange } = options;
+  const cacheKey = `ai_plan_${student.rollNo}`;
+
+  if (!forceRegenerate) {
+    const cached = readSessionJson(cacheKey);
+    if (
+      cached?.vulnerabilityAssessment &&
+      cached?.roadmap &&
+      cached?.counselingScript
+    ) {
+      return { plan: cached, source: "cache" };
     }
   }
 
-  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  if (!text) {
-    console.error("Empty Gemini response, using offline fallback.");
+  const apiKey = import.meta.env.VITE_GEMINI_API_KEY || "";
+  if (!apiKey) {
+    onStatusChange?.("Generating offline recovery plan...", false);
+    await delay(400);
     return { plan: generateOfflineFallback(student), source: "fallback" };
   }
 
-  const plan = parseGeminiPlan(text);
-  writeCachedPlan(student.rollNo, plan);
-  return { plan, source: "live" };
+  onStatusChange?.("Generating AI Recovery Plan...", false);
+
+  try {
+    const text = await callGeminiText(buildAdvisorPrompt(student), {
+      temperature: forceRegenerate ? 0.85 : 0.7,
+      maxOutputTokens: 600,
+      onStatusChange,
+    });
+    if (!text) throw new Error("Empty Gemini response");
+
+    const plan = parseGeminiPlan(text);
+    writeSessionJson(cacheKey, plan);
+    return { plan, source: "live" };
+  } catch (err) {
+    console.error("Gemini API call failed, using offline fallback:", err);
+    return { plan: generateOfflineFallback(student), source: "fallback" };
+  }
+}
+
+/**
+ * Generates a personalized Mentor Counseling Note + 3-Week Checklist plan
+ * for the Student Portal AI Recovery Plan tab.
+ */
+export async function generateStudentChecklistPlan(student, options = {}) {
+  const { forceRegenerate = false, onStatusChange } = options;
+  const cacheKey = `ai_student_plan_${student.rollNo}`;
+
+  if (!forceRegenerate) {
+    const cached = readSessionJson(cacheKey);
+    if (cached?.counselingNote && Array.isArray(cached?.weeks)) {
+      return { plan: cached, source: "cache" };
+    }
+  }
+
+  const apiKey = import.meta.env.VITE_GEMINI_API_KEY || "";
+  if (!apiKey) {
+    onStatusChange?.("Generating offline recovery plan...", false);
+    await delay(400);
+    return { plan: generateStudentChecklistFallback(student), source: "fallback" };
+  }
+
+  onStatusChange?.("Generating AI Recovery Plan...", false);
+
+  try {
+    const text = await callGeminiText(buildStudentChecklistPrompt(student), {
+      temperature: forceRegenerate ? 0.85 : 0.7,
+      maxOutputTokens: 750,
+      onStatusChange,
+    });
+    if (!text) throw new Error("Empty Gemini response");
+
+    const plan = parseStudentChecklistPlan(text, student);
+    writeSessionJson(cacheKey, plan);
+    return { plan, source: "live" };
+  } catch (err) {
+    console.error("Student AI plan generation failed, using offline fallback:", err);
+    return { plan: generateStudentChecklistFallback(student), source: "fallback" };
+  }
 }

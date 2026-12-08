@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import {
   CalendarCheck,
   GraduationCap,
@@ -19,12 +19,14 @@ import {
   Loader2,
   AlertCircle,
   RefreshCw,
+  RotateCw,
 } from "lucide-react";
 import {
   calculateTheoryInternal,
   getAttendanceCategory,
 } from "../utils/scheme2023";
 import { fetchSingleStudentRecord } from "../lib/academiService";
+import { generateStudentChecklistPlan } from "../utils/geminiAdvisor";
 
 /* ------------------------------------------------------------------ */
 /*  Attendance status banner config                                    */
@@ -160,18 +162,87 @@ export default function StudentPortalView({ user, student: studentProp, activeTa
 
   const projectedCat = getAttendanceCategory(projectedAtt);
 
-  /* ---- Roadmap checkpoints state ---- */
-  const [checklist, setChecklist] = useState({
-    w1_1: true,
-    w1_2: false,
-    w2_1: false,
-    w2_2: false,
-    w3_1: false,
+  /* ---- AI Recovery Plan & Roadmap checkpoints state ---- */
+  const [aiPlan, setAiPlan] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiStatus, setAiStatus] = useState("Generating AI Recovery Plan...");
+  const [aiRetrying, setAiRetrying] = useState(false);
+  const aiRequestIdRef = useRef(0);
+
+  const checksStorageKey = rollNoToLoad ? `ai_student_checks_${rollNoToLoad}` : "";
+
+  const [checklist, setChecklist] = useState(() => {
+    if (!checksStorageKey) return {};
+    try {
+      const saved = sessionStorage.getItem(checksStorageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
   });
 
   const toggleCheck = (id) => {
-    setChecklist((prev) => ({ ...prev, [id]: !prev[id] }));
+    setChecklist((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      if (checksStorageKey) {
+        try {
+          sessionStorage.setItem(checksStorageKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return next;
+    });
   };
+
+  const generateAiPlan = useCallback(
+    async (forceRegenerate = false) => {
+      if (!student) return;
+      const reqId = ++aiRequestIdRef.current;
+
+      setAiLoading(true);
+      setAiStatus("Generating AI Recovery Plan...");
+      setAiRetrying(false);
+
+      if (forceRegenerate) {
+        setChecklist({});
+        if (checksStorageKey) {
+          try {
+            sessionStorage.removeItem(checksStorageKey);
+          } catch {
+            // Ignore storage errors
+          }
+        }
+      }
+
+      const { plan } = await generateStudentChecklistPlan(student, {
+        forceRegenerate,
+        onStatusChange: (msg, retrying) => {
+          if (aiRequestIdRef.current !== reqId) return;
+          setAiStatus(msg);
+          setAiRetrying(Boolean(retrying));
+        },
+      });
+
+      if (aiRequestIdRef.current !== reqId) return;
+      setAiPlan(plan);
+      setAiLoading(false);
+      setAiRetrying(false);
+    },
+    [student, checksStorageKey]
+  );
+
+  useEffect(() => {
+    if (isAiPlan && student && !aiPlan && !aiLoading) {
+      generateAiPlan(false);
+    }
+  }, [isAiPlan, student, aiPlan, aiLoading, generateAiPlan]);
+
+  useEffect(() => {
+    return () => {
+      aiRequestIdRef.current += 1;
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -711,130 +782,135 @@ export default function StudentPortalView({ user, student: studentProp, activeTa
               <Sparkles size={20} />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">Personalized AI Academic Recovery Plan</h2>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Personalized AI Academic Recovery Plan
+              </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Supervised by Department Faculty Advisor
               </p>
             </div>
           </div>
-          <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
-            ● Active Intervention
-          </span>
-        </div>
 
-        {/* Mentor Advisory Note */}
-        <div className="rounded-xl border border-teal-200 bg-teal-50 p-5 shadow-sm transition-colors duration-200 dark:border-teal-900/60 dark:bg-teal-950/40">
-          <div className="mb-2 flex items-center gap-2">
-            <GraduationCap size={18} className="text-teal-700 dark:text-teal-400" />
-            <h3 className="text-sm font-bold text-teal-900 dark:text-teal-200">Mentor Counseling &amp; Action Note</h3>
-          </div>
-          <p className="text-sm italic leading-relaxed text-teal-800 dark:text-teal-300">
-            "{student.name}, our priority is getting your attendance safely toward the 75% threshold and reinforcing concepts in your lower CIA courses. Follow this 3-week targeted roadmap strictly. Attend all scheduled remedial classes and verify your attendance sheet with me every Friday."
-          </p>
-        </div>
-
-        {/* 3-Week Roadmap Cards */}
-        <div className="space-y-4">
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-5 shadow-sm transition-colors duration-200 dark:border-indigo-900/60 dark:bg-indigo-950/40">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="rounded-md bg-indigo-600 px-2 py-0.5 text-xs font-bold text-white">Week 1</span>
-                <h4 className="text-sm font-bold text-indigo-900 dark:text-indigo-200">Foundation &amp; Mandatory Attendance</h4>
-              </div>
-              <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">Priority: Critical</span>
-            </div>
-            <p className="mb-3 text-sm text-indigo-800 leading-relaxed dark:text-indigo-300">
-              Achieve 100% attendance across all scheduled lectures. Meet mentor to formally initiate CAC condonation paperwork if needed, and dedicate 45 minutes daily to your weakest subject fundamentals.
-            </p>
-            <div className="space-y-2 border-t border-indigo-200/60 pt-3 dark:border-indigo-800/60">
-              <label className="flex items-center gap-2 text-xs text-indigo-900 cursor-pointer dark:text-indigo-300">
-                <input
-                  type="checkbox"
-                  checked={checklist.w1_1}
-                  onChange={() => toggleCheck("w1_1")}
-                  className="rounded text-indigo-600 focus:ring-indigo-500"
-                />
-                <span className={checklist.w1_1 ? "line-through opacity-70" : ""}>
-                  Attend all scheduled lectures without missing any session
-                </span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-indigo-900 cursor-pointer dark:text-indigo-300">
-                <input
-                  type="checkbox"
-                  checked={checklist.w1_2}
-                  onChange={() => toggleCheck("w1_2")}
-                  className="rounded text-indigo-600 focus:ring-indigo-500"
-                />
-                <span className={checklist.w1_2 ? "line-through opacity-70" : ""}>
-                  Schedule 1-on-1 counseling meeting with your faculty mentor
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-5 shadow-sm transition-colors duration-200 dark:border-indigo-900/60 dark:bg-indigo-950/40">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="rounded-md bg-indigo-600 px-2 py-0.5 text-xs font-bold text-white">Week 2</span>
-                <h4 className="text-sm font-bold text-indigo-900 dark:text-indigo-200">Problem Solving &amp; Remedial Sessions</h4>
-              </div>
-              <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">Priority: High</span>
-            </div>
-            <p className="mb-3 text-sm text-indigo-800 leading-relaxed dark:text-indigo-300">
-              Complete practice problem sets for all subjects where CIA is below 15/30. Join department peer-study groups and attend any faculty-led remedial tutorials.
-            </p>
-            <div className="space-y-2 border-t border-indigo-200/60 pt-3 dark:border-indigo-800/60">
-              <label className="flex items-center gap-2 text-xs text-indigo-900 cursor-pointer dark:text-indigo-300">
-                <input
-                  type="checkbox"
-                  checked={checklist.w2_1}
-                  onChange={() => toggleCheck("w2_1")}
-                  className="rounded text-indigo-600 focus:ring-indigo-500"
-                />
-                <span className={checklist.w2_1 ? "line-through opacity-70" : ""}>
-                  Complete 2 practice problem sets per subject
-                </span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-indigo-900 cursor-pointer dark:text-indigo-300">
-                <input
-                  type="checkbox"
-                  checked={checklist.w2_2}
-                  onChange={() => toggleCheck("w2_2")}
-                  className="rounded text-indigo-600 focus:ring-indigo-500"
-                />
-                <span className={checklist.w2_2 ? "line-through opacity-70" : ""}>
-                  Attend department remedial tutoring session
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-5 shadow-sm transition-colors duration-200 dark:border-indigo-900/60 dark:bg-indigo-950/40">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="rounded-md bg-indigo-600 px-2 py-0.5 text-xs font-bold text-white">Week 3</span>
-                <h4 className="text-sm font-bold text-indigo-900 dark:text-indigo-200">Self-Assessment Mock Tests &amp; End-Sem Prep</h4>
-              </div>
-              <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">Priority: Essential</span>
-            </div>
-            <p className="mb-3 text-sm text-indigo-800 leading-relaxed dark:text-indigo-300">
-              Take timed mock tests under exam conditions to ensure you can reach the required {endSemTarget(subjectCIA[0]?.cia?.totalCIA30 || 15)}/70 marks in the End-Semester Examination.
-            </p>
-            <div className="space-y-2 border-t border-indigo-200/60 pt-3 dark:border-indigo-800/60">
-              <label className="flex items-center gap-2 text-xs text-indigo-900 cursor-pointer dark:text-indigo-300">
-                <input
-                  type="checkbox"
-                  checked={checklist.w3_1}
-                  onChange={() => toggleCheck("w3_1")}
-                  className="rounded text-indigo-600 focus:ring-indigo-500"
-                />
-                <span className={checklist.w3_1 ? "line-through opacity-70" : ""}>
-                  Complete mock examination paper for each course
-                </span>
-              </label>
-            </div>
+          <div className="flex items-center gap-2.5">
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
+              ● Active Intervention
+            </span>
+            <button
+              type="button"
+              disabled={aiLoading}
+              onClick={() => generateAiPlan(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:opacity-60"
+            >
+              <RotateCw size={14} className={aiLoading ? "animate-spin" : ""} />
+              {aiLoading ? "Generating..." : "Regenerate"}
+            </button>
           </div>
         </div>
+
+        {/* Loading state */}
+        {aiLoading ? (
+          <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white py-16 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <Loader2
+              size={36}
+              className={`animate-spin ${
+                aiRetrying ? "text-amber-500" : "text-indigo-500"
+              }`}
+            />
+            <p
+              className={`mt-4 text-center text-sm font-semibold ${
+                aiRetrying
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-slate-700 dark:text-slate-200"
+              }`}
+            >
+              {aiStatus}
+            </p>
+            <p className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+              Personalizing mentor counseling note and 3-week checklist for{" "}
+              {student.name}
+            </p>
+            <div className="mt-6 w-full max-w-md space-y-3 px-8">
+              <div className="h-4 w-full animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
+              <div className="h-4 w-5/6 animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
+              <div className="h-4 w-4/6 animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
+            </div>
+          </div>
+        ) : (
+          aiPlan && (
+            <>
+              {/* Mentor Advisory Note */}
+              <div className="rounded-xl border border-teal-200 bg-teal-50 p-5 shadow-sm transition-colors duration-200 dark:border-teal-900/60 dark:bg-teal-950/40">
+                <div className="mb-2 flex items-center gap-2">
+                  <GraduationCap
+                    size={18}
+                    className="text-teal-700 dark:text-teal-400"
+                  />
+                  <h3 className="text-sm font-bold text-teal-900 dark:text-teal-200">
+                    Mentor Counseling &amp; Action Note
+                  </h3>
+                </div>
+                <p className="text-sm italic leading-relaxed text-teal-800 dark:text-teal-300">
+                  &ldquo;{aiPlan.counselingNote}&rdquo;
+                </p>
+              </div>
+
+              {/* 3-Week Roadmap Cards */}
+              <div className="space-y-4">
+                {aiPlan.weeks.map((week, weekIdx) => (
+                  <div
+                    key={`week-${weekIdx + 1}`}
+                    className="rounded-xl border border-indigo-200 bg-indigo-50 p-5 shadow-sm transition-colors duration-200 dark:border-indigo-900/60 dark:bg-indigo-950/40"
+                  >
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-md bg-indigo-600 px-2 py-0.5 text-xs font-bold text-white">
+                          Week {weekIdx + 1}
+                        </span>
+                        <h4 className="text-sm font-bold text-indigo-900 dark:text-indigo-200">
+                          {week.title}
+                        </h4>
+                      </div>
+                      <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                        Priority: {week.priority}
+                      </span>
+                    </div>
+
+                    <p className="mb-3 text-sm leading-relaxed text-indigo-800 dark:text-indigo-300">
+                      {week.summary}
+                    </p>
+
+                    <div className="space-y-2 border-t border-indigo-200/60 pt-3 dark:border-indigo-800/60">
+                      {week.tasks.map((taskText, taskIdx) => {
+                        const checkId = `w${weekIdx + 1}_${taskIdx + 1}`;
+                        const isChecked = Boolean(checklist[checkId]);
+                        return (
+                          <label
+                            key={checkId}
+                            className="flex cursor-pointer items-center gap-2 text-xs text-indigo-900 dark:text-indigo-300"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleCheck(checkId)}
+                              className="rounded text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <span
+                              className={
+                                isChecked ? "line-through opacity-70" : ""
+                              }
+                            >
+                              {taskText}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )
+        )}
       </div>
     );
   }
